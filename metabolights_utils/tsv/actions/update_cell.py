@@ -50,12 +50,13 @@ class UpdateCellsTsvAction(BaseTsvAction):
                 header_line = source.readline()
                 header_names = header_line.strip("\n").split("\t")
                 invalid_column_indices = [
-                    x for x in column_indices if x < 0 or x > len(header_names)
+                    x for x in column_indices if x < 0 or x >= len(header_names)
                 ]
                 if invalid_column_indices:
-                    result.message = (
-                        f"Invalid column indices: {', '.join(invalid_column_indices)}"
+                    invalid_indices_str = ", ".join(
+                        str(x) for x in sorted(invalid_column_indices)
                     )
+                    result.message = f"Invalid column indices: {invalid_indices_str}"
                     return result
 
                 with target_file_path.open("w", encoding=write_encoding) as target:
@@ -72,8 +73,11 @@ class UpdateCellsTsvAction(BaseTsvAction):
                         self.write_row(target, row)
                         row_index += 1
                     if row_indices:
+                        invalid_row_indices_str = ", ".join(
+                            str(x) for x in sorted(row_indices)
+                        )
                         result.message = (
-                            f"Invalid row indices: {', '.join(row_indices)}"
+                            f"Invalid row indices: {invalid_row_indices_str}"
                         )
                         return result
             result.success = True

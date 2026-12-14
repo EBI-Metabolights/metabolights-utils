@@ -3,6 +3,8 @@ import shutil
 from pathlib import Path
 from typing import Dict, List
 
+import pytest
+
 from metabolights_utils.tsv.model import (
     TsvActionReport,
     TsvAddColumnsAction,
@@ -23,6 +25,7 @@ from metabolights_utils.tsv.model import (
 )
 from metabolights_utils.tsv.tsv_file_updater import TsvFileUpdater
 from metabolights_utils.utils.filename_utils import join_path
+from metabolights_utils.utils.hash_utils import MetabolightsHashUtils
 
 
 def test_add_row_action_01():
@@ -484,3 +487,124 @@ def test_update_cells_action_01():
     )
     assert result.success
     assert result.updated_file_sha256_hash
+
+
+def test_delete_column_preserves_row_width(tmp_path):
+    tsv_path = tmp_path / "table.tsv"
+    tsv_path.write_text("A\tB\tC\n1\t2\t3\n4\t5\t6\n", encoding="utf-8")
+    sha = MetabolightsHashUtils.sha256sum(str(tsv_path))
+
+    report = TsvFileUpdater().apply_actions(
+        file_path=tsv_path,
+        file_sha256_hash=sha,
+        actions=[TsvDeleteColumnsAction(current_columns={1: "B"})],
+        temp_path=str(tmp_path / "tmp"),
+    )
+
+    assert report.success
+    assert tsv_path.read_text(encoding="utf-8").splitlines() == [
+        "A\tC",
+        "1\t3",
+        "4\t6",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "column_indices", "expected_message"),
+    [
+        pytest.param(
+            b"A\tC\n1\t3\tC\n4\t6\tC\n",
+            [2],
+            "Invalid column indices: 2",
+            id="ragged-header-width-boundary",
+        ),
+        pytest.param(
+            b"A\tB\tC\n1\t2\t3\n4\t5\t6\n",
+            [10, 3, -1],
+            "Invalid column indices: -1, 3, 10",
+            id="multiple-invalid-columns",
+        ),
+    ],
+)
+def test_update_cells_rejects_out_of_bounds_column_index(
+    tmp_path, content, column_indices, expected_message
+):
+    tsv_path = tmp_path / "table.tsv"
+    tsv_path.write_bytes(content)
+    before_bytes = tsv_path.read_bytes()
+    sha = MetabolightsHashUtils.sha256sum(str(tsv_path))
+
+    report = TsvFileUpdater().apply_actions(
+        file_path=tsv_path,
+        file_sha256_hash=sha,
+        actions=[
+            TsvUpdateCellsAction(
+                cells=[
+                    TsvCellData(row_index=0, column_index=col_idx, value="bad")
+                    for col_idx in column_indices
+                ]
+            )
+        ],
+        temp_path=str(tmp_path / "tmp"),
+    )
+    assert not report.success
+    assert not report.results[-1].success
+    assert report.results[-1].message == expected_message
+    assert tsv_path.read_bytes() == before_bytes
+
+
+def test_update_cells_accepts_first_and_last_column(tmp_path):
+    tsv_path = tmp_path / "table.tsv"
+    tsv_path.write_bytes(b"A\tB\tC\n1\t2\t3\n4\t5\t6\n")
+    sha = MetabolightsHashUtils.sha256sum(str(tsv_path))
+
+    report = TsvFileUpdater().apply_actions(
+        file_path=tsv_path,
+        file_sha256_hash=sha,
+        actions=[
+            TsvUpdateCellsAction(
+                cells=[
+                    TsvCellData(row_index=0, column_index=0, value="first"),
+                    TsvCellData(row_index=0, column_index=2, value="last"),
+                ]
+            )
+        ],
+        temp_path=str(tmp_path / "tmp"),
+    )
+    assert report.success
+    assert tsv_path.read_text(encoding="utf-8").splitlines() == [
+        "A\tB\tC",
+        "first\t2\tlast",
+        "4\t5\t6",
+    ]
+
+
+def test_update_cells_rejects_out_of_bounds_row_index(tmp_path):
+    # Use CRLF line endings so a rejected batch that overwrites the file with
+    # LF-normalized output fails the byte-for-byte rollback check.
+    tsv_path = tmp_path / "table.tsv"
+    tsv_path.write_bytes(b"A\tB\tC\r\n1\t2\t3\r\n4\t5\t6\r\n")
+    before_bytes = tsv_path.read_bytes()
+    sha = MetabolightsHashUtils.sha256sum(str(tsv_path))
+
+    # A batch mixing a valid row edit with invalid rows reports only the missing rows in
+    # numerically sorted order and rolls back the valid edit without altering line endings.
+    report = TsvFileUpdater().apply_actions(
+        file_path=tsv_path,
+        file_sha256_hash=sha,
+        actions=[
+            TsvUpdateCellsAction(
+                cells=[
+                    TsvCellData(row_index=0, column_index=0, value="rolled-back"),
+                    TsvCellData(row_index=10, column_index=0, value="bad"),
+                    TsvCellData(row_index=5, column_index=0, value="bad"),
+                    TsvCellData(row_index=-1, column_index=0, value="bad"),
+                ]
+            )
+        ],
+        temp_path=str(tmp_path / "tmp"),
+    )
+    assert not report.success
+    assert not report.results[-1].success
+    assert report.results[-1].message == "Invalid row indices: -1, 5, 10"
+    assert tsv_path.read_bytes() == before_bytes

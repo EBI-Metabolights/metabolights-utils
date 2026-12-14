@@ -58,7 +58,6 @@ class DeleteColumnsTsvAction(BaseTsvAction):
                         new_row = [
                             x[1] for x in enumerate(row) if x[0] not in column_indices
                         ]
-                        new_row.append(value)
                         self.write_row(target, new_row)
             result.success = True
         except Exception as exc:
